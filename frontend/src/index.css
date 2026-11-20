@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+/* Golos Text (variable 400–800, лицензия OFL) — сабсеты Google Fonts,
+   Предварительно подготовленные WOFF2-файлы поставляются с исходниками.
+   Только локальные файлы: приложение офлайн, CDN в pywebview недопустим. */
+@font-face {
+  font-family: "Golos Text";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./assets/fonts/golos-cyrillic-ext.woff2") format("woff2");
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: "Golos Text";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./assets/fonts/golos-cyrillic.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Golos Text";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./assets/fonts/golos-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Golos Text";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./assets/fonts/golos-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@theme {
+  --color-bg: #0d0c0f;
+  --color-panel: #141318;   /* карточки задач, панели */
+  --color-panel2: #17161b;  /* чипы, инпуты, сайдбар-карточки */
+  --color-border: rgba(255, 255, 255, 0.05);
+  --color-accent: #ff9350;
+  --color-accent2: #f0692f; /* нижний цвет градиентов кнопок/прогресса */
+  --color-soft: #ffb07e;    /* подсветка акцентного текста */
+  --color-ok: #5dbe7e;
+  --color-warn: #e0b350;
+  --color-err: #e37070;
+  --color-dim: #7c7885;     /* подписи, второстепенный текст */
+  --color-mid: #a6a2ad;     /* промежуточный текст (QUEUED-бейдж и т.п.) */
+  --color-hi: #c9c6cf;      /* значения на фоне dim-подписей */
+  --color-text: #eceae6;
+}
+
+body {
+  @apply bg-bg text-text;
+  font-family: "Golos Text", "Segoe UI", system-ui, sans-serif;
+}
+
+::-webkit-scrollbar { width: 10px; }
+::-webkit-scrollbar-thumb { background: #26242b; border-radius: 5px; }
+
+/* бегущий градиент по верхней кромке hero-панели текущего рендера */
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* индикатор анализа: длительность неизвестна, поэтому бегущая полоса, а не
+   прогресс — иначе карточка показывала бы мёртвые «0 / 0 кадров» и читалась
+   как «ничего не происходит, пока не нажмёшь апрув» */
+@keyframes indeterminate {
+  0%   { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+.indeterminate-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 30%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .indeterminate-bar::after {
+    animation: none;
+    width: 100%;
+    background: var(--color-accent);
+    opacity: 0.35;
+  }
+}
+
+/* панель текущего рендера подсвечивается как drop-цель, когда карточку
+   перетаскивают на неё («рендерить следующим») */
+.queue-drop-active > section {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 1px var(--color-accent), 0 0 24px -6px var(--color-accent);
+}
+
+/* мишень первого апрува новой задачи: заметное свечение, мягко пульсирующее,
+   чтобы притянуть взгляд к «дай первый апрув»; при reduced-motion — статично */
+.approve-target {
+  box-shadow: 0 6px 22px -6px var(--color-accent);
+  animation: approve-pulse 2.6s ease-in-out infinite;
+}
+@keyframes approve-pulse {
+  0%, 100% { box-shadow: 0 6px 22px -6px var(--color-accent); }
+  50%      { box-shadow: 0 8px 30px -4px var(--color-accent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .approve-target { animation: none; }
+}
+
+/* B39: зацикленная бегущая строка длинного имени в шапке окна задачи.
+   Трек — два экземпляра текста подряд; сдвиг на -50% и есть один полный
+   цикл, поэтому зацикливание бесшовное. При reduced-motion — статично
+   (текст обрезается контейнером, как прежний truncate). */
+@keyframes marquee-loop {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.marquee-track {
+  display: inline-flex;
+  animation: marquee-loop var(--marquee-duration, 14s) linear infinite;
+}
+.marquee-track:hover { animation-play-state: paused; }
+.marquee-track > span { padding-right: 48px; }
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track { animation: none; }
+}
