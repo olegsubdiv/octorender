@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  deliveryBadgeState, needsApproval, nodeColor, offlineContributor, orderedJobs,
+  currentRender, deliveryBadgeState, needsApproval, nodeColor, offlineContributor, orderedJobs,
   parsePeerWork, peerRenderOn, peerToggleState, pluralRu, reconcilePending, workersOnJob,
 } from "./net-ui";
 import type { Job, Peer } from "./types";
@@ -29,6 +29,40 @@ describe("parsePeerWork", () => {
     expect(parsePeerWork(peer({ status_json: JSON.stringify({ status: "ready" }) }))).toBeNull());
   it("битый json не роняет", () =>
     expect(parsePeerWork(peer({ status_json: "{oops" }))).toBeNull());
+});
+
+describe("currentRender", () => {
+  const task = (id: string, fields: Partial<Job> = {}) =>
+    ({ id, status: "RENDERING", current_frame: null, local_phase: null, ...fields }) as Job;
+
+  it("оставляет анализ, упаковку, подготовку и ожидание доставки в очереди", () => {
+    const jobs = [
+      task("pack", { status: "ANALYZING", local_phase: "упаковка ресурсов…" }),
+      task("prepare", { status: "QUEUED", local_phase: "Подготовка задачи…" }),
+      task("waiting", { frames_awaiting_delivery: 2 }),
+    ];
+    const incompatible = peer({ status_json: JSON.stringify({
+      compatible: false, work: { job_id: "waiting", frame: 6 },
+    }) });
+    expect(currentRender(jobs, [
+      working("preparing", "waiting", true, null),
+      working("offline", "waiting", false),
+      working("self", "waiting"),
+      incompatible,
+    ], "self")).toBeUndefined();
+  });
+
+  it("ставит фактический локальный кадр выше упаковки и сетевого рендера", () => {
+    const local = task("local", { current_frame: 0 });
+    const jobs = [task("pack", { status: "ANALYZING", local_phase: "pack" }), task("remote"), local];
+    expect(currentRender(jobs, [working("worker", "remote")], null)).toEqual({ job: local, frame: 0 });
+  });
+
+  it("показывает кадр онлайн-воркера, даже если этот ПК ещё готовит ту же задачу", () => {
+    const remote = task("remote", { local_phase: "Подготовка задачи…" });
+    expect(currentRender([task("waiting"), remote], [working("worker", "remote", true, 9)], "self"))
+      .toEqual({ job: remote, frame: 9 });
+  });
 });
 
 describe("workersOnJob", () => {

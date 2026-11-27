@@ -256,6 +256,18 @@ def test_settings_roundtrip(client):
     assert client.get("/api/settings").json()["language"] == "en"
 
 
+def test_render_devices_are_local_settings(client, monkeypatch):
+    option = {"name": "GPU model", "backend": "OPTIX", "value": "GPU:OPTIX:gpu-id"}
+    monkeypatch.setattr("rman.render_device.detect_devices", lambda exe: [option])
+    assert client.get("/api/blenders/render-devices").json() == [option]
+    assert client.get("/api/settings").json()["render_device"] == "AUTO"
+    valid = client.put("/api/settings", json={"render_device": option["value"]})
+    assert valid.status_code == 200
+    invalid = client.put("/api/settings", json={"render_device": "GPU:UNKNOWN:card"})
+    assert invalid.status_code == 400
+    assert client.get("/api/settings").json()["render_device"] == option["value"]
+
+
 def test_ws_receives_state_and_job_update(client, tmp_path):
     blend = _blend(tmp_path)
     with client.websocket_connect("/ws") as ws:
@@ -1540,6 +1552,9 @@ def github_build(client, tmp_path, monkeypatch):
                "assets": [{"name": "OctoRender.exe", "state": "uploaded", "size": len(payload),
                            "digest": "sha256:" + sha, "browser_download_url": url}]}
     service = client.app.state.release_updates
+    monkeypatch.setattr(service, "current", "0.9.8-beta")
+    settings = service.settings
+    monkeypatch.setattr(service, "settings", lambda: {**settings(), "update_prereleases": True})
     monkeypatch.setattr(service, "supported", lambda: True)
     service.client_factory = lambda **kw: httpx.Client(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, json=[release]) if request.url.host == "api.github.com"

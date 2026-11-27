@@ -54,16 +54,13 @@ export function etaSeconds(job: Job): number | null {
   return (job.frames_total - job.frames_done) * job.avg_frame_seconds;
 }
 
-/**
- * B41: подпись состояния в шапке очереди. Тумблер выключен — «рендер
- * выключен»; включен и есть активная задача (анализ/рендер) — «рендер идёт»;
- * включен, но работать нечему — «рендер завершён».
- */
+/** Подпись в шапке очереди учитывает ожидание первого кадра. */
 export function renderStatusKey(
-  renderOn: boolean, anyActive: boolean,
-): "renderGoing" | "renderFinished" | "renderOffSub" {
+  renderOn: boolean, anyActive: boolean, hasWaitingJobs = false,
+): "renderGoing" | "renderWaiting" | "renderFinished" | "renderOffSub" {
   if (!renderOn) return "renderOffSub";
-  return anyActive ? "renderGoing" : "renderFinished";
+  if (anyActive) return "renderGoing";
+  return hasWaitingJobs ? "renderWaiting" : "renderFinished";
 }
 
 /**

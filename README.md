@@ -11,6 +11,7 @@ Add a Blender scene on one PC to distribute its frames across the farm.
 - Automatic node discovery on the local network
 - Frame-level distribution: all online nodes share one job
 - Finished frames are collected on the PC that owns the job
+- Per-PC Cycles device selection for CPU and GPU rendering
 - Scene / view layer / camera variants: one .blend → a batch of jobs
 - Frame previews right in the queue, including EXR
 - Per-job "local render only" mode and a global offline mode
@@ -60,9 +61,14 @@ Run the frontend checks with `npm run check --prefix frontend` and
 `npm test --prefix frontend`. For the backend, run `.venv\Scripts\python.exe
 -m pytest -q` from the `backend` directory.
 
-This first public source snapshot includes changes made after the
-0.9.8-beta binary was published. Use the source tag linked from a release
-when you want to inspect the code used for that specific binary.
+Each release from v0.9.11-beta links to the source used for its Windows
+binary and includes third-party notices.
+
+To rebuild OctoRender with a modified pystray library, set up the build
+environment above, install your modified pystray source into
+`backend\.venv` with `python -m pip install --no-deps --force-reinstall`
+and run `build-release.ps1` again. The release includes the original
+pystray source and its license.
 
 ## Report a problem
 

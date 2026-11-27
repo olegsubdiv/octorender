@@ -157,8 +157,10 @@ describe("renderStatusKey", () => {
   });
   it("включен + активная задача = идёт", () =>
     expect(renderStatusKey(true, true)).toBe("renderGoing"));
-  it("включен + нет активной = завершён", () =>
-    expect(renderStatusKey(true, false)).toBe("renderFinished"));
+  it("включен + нет активного кадра = ожидание или завершение", () => {
+    expect(renderStatusKey(true, false, true)).toBe("renderWaiting");
+    expect(renderStatusKey(true, false, false)).toBe("renderFinished");
+  });
 });
 
 describe("queueEtaSeconds", () => {

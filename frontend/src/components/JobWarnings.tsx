@@ -6,7 +6,7 @@ import { warningHintKey } from "../warning-hints";
 import { warningsTitleKey } from "../force-network";
 import type { Job } from "../types";
 
-/** Предупреждения не занимают строку карточки; разрешение сети меняется только нажатием. */
+/** Короткая метка режима видна сразу, причины и переключатель открываются при наведении. */
 export default function JobWarnings({ job, canChange, onError }: {
   job: Job; canChange: boolean; onError: (error: Error) => void;
 }) {
@@ -40,6 +40,7 @@ export default function JobWarnings({ job, canChange, onError }: {
     };
     place();
     const observer = new ResizeObserver(place);
+    if (anchor.current) observer.observe(anchor.current);
     if (popup.current) observer.observe(popup.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
@@ -67,7 +68,7 @@ export default function JobWarnings({ job, canChange, onError }: {
 
   if (!job.warnings.length) return null;
   const checked = job.force_network;
-  const showCheck = checked || (open && canChange);
+  const showCheckbox = open && canChange;
   return <>
     <button ref={anchor} type="button" role={canChange ? "checkbox" : undefined}
       aria-checked={canChange ? checked : undefined}
@@ -83,22 +84,27 @@ export default function JobWarnings({ job, canChange, onError }: {
         setBusy(true);
         api.patchJob(job.id, { force_network: !checked }).catch(onError).finally(() => setBusy(false));
       }}
-      className={`relative self-center shrink-0 w-7 h-7 rounded-lg inline-flex items-center justify-center transition
-        focus-visible:outline-2 focus-visible:outline-accent ${checked ? "text-ok" : "text-dim hover:text-warn"}
-        ${canChange ? "hover:bg-white/5" : "cursor-help"} ${busy ? "opacity-50" : ""}`}>
-      <svg aria-hidden width="16" height="16" viewBox="0 0 20 20" fill="none"
-        className={`absolute transition-opacity ${showCheck ? "opacity-0" : "opacity-100"}`}>
-        <path d="M8.5 3.3a1.7 1.7 0 0 1 3 0l6.3 11.5a1.7 1.7 0 0 1-1.5 2.5H3.7a1.7 1.7 0 0 1-1.5-2.5Z"
-          stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-        <path d="M10 7v4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="10" cy="14" r=".9" fill="currentColor" />
-      </svg>
-      <svg aria-hidden width="16" height="16" viewBox="0 0 20 20" fill="none"
-        className={`absolute transition-opacity ${showCheck ? "opacity-100" : "opacity-0"}`}>
-        <rect x="2.5" y="2.5" width="15" height="15" rx="4" stroke="currentColor" strokeWidth="1.3" />
-        <path d="m6 10 2.6 2.7L14 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"
-          opacity={checked ? 1 : .5} />
-      </svg>
+      className={`self-center shrink-0 h-7 min-w-7 rounded-lg border inline-flex items-center justify-center gap-1
+        transition focus-visible:outline-2 focus-visible:outline-accent ${checked
+          ? "border-transparent px-1 text-ok hover:bg-white/5"
+          : "border-err/30 bg-err/10 pl-1.5 pr-2 text-err hover:bg-err/20"}
+        ${canChange ? "" : "cursor-help"} ${busy ? "opacity-50" : ""}`}>
+      <span className="inline-grid shrink-0 place-items-center">
+        <svg aria-hidden width="16" height="16" viewBox="0 0 20 20" fill="none"
+          className={`col-start-1 row-start-1 transition-opacity ${showCheckbox ? "opacity-0" : "opacity-100"}`}>
+          <path d="M8.5 3.3a1.7 1.7 0 0 1 3 0l6.3 11.5a1.7 1.7 0 0 1-1.5 2.5H3.7a1.7 1.7 0 0 1-1.5-2.5Z"
+            stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M10 7v4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <circle cx="10" cy="14" r=".9" fill="currentColor" />
+        </svg>
+        <svg aria-hidden width="16" height="16" viewBox="0 0 20 20" fill="none"
+          className={`col-start-1 row-start-1 transition-opacity ${showCheckbox ? "opacity-100" : "opacity-0"}`}>
+          <rect x="2.5" y="2.5" width="15" height="15" rx="4" stroke="currentColor" strokeWidth="1.3" />
+          {checked && <path d="m6 10 2.6 2.7L14 7" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round" />}
+        </svg>
+      </span>
+      {!checked && <span className="whitespace-nowrap text-[11px] font-semibold leading-none">{t("localOnly")}</span>}
     </button>
     {open && createPortal(<div ref={popup} id={id} role="tooltip"
       onMouseEnter={cancelClose} onMouseLeave={closeLater}
@@ -106,7 +112,7 @@ export default function JobWarnings({ job, canChange, onError }: {
       onPointerUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
       className="fixed z-[100] rounded-xl border border-white/10 bg-[#1c1a21] shadow-xl p-3.5 text-left"
       style={{ ...pos, width: "min(360px, calc(100vw - 16px))", overflowY: "auto" }}>
-      <div className={`text-xs font-semibold mb-2 ${checked ? "text-ok" : "text-warn"}`}>{t(warningsTitleKey(job))}</div>
+      <div className={`text-xs font-semibold mb-2 ${checked ? "text-ok" : "text-err"}`}>{t(warningsTitleKey(job))}</div>
       {canChange && <div className="border-b border-white/10 mb-3 pb-2.5 text-xs text-mid">
         {t(checked ? "forceNetworkDisableHint" : "forceNetworkClickHint")}
       </div>}

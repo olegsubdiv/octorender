@@ -2159,6 +2159,9 @@ async def test_ladder_errors_when_pending_frames_without_live_claims(qm):
 async def test_foreign_job_renders_from_prepared_work_dir(qm, tmp_path, monkeypatch):
     # Task 5: чужая задача с успешной (замоканной) подготовкой рендерится по
     # blend из work_dir и пишет вывод в work_dir/out — проверяем argv раннера
+    from rman import config, render_device
+    monkeypatch.setenv("RMAN_DATA_DIR", str(tmp_path))
+    config.save_settings({"render_device": "CPU"})
     qm.node_id = "aaa"
     qm.online = lambda: True
     work_dir = tmp_path / "work" / "jobX"
@@ -2183,6 +2186,7 @@ async def test_foreign_job_renders_from_prepared_work_dir(qm, tmp_path, monkeypa
     assert str(work_dir / "s.blend") in argv          # blend = work_dir/<manifest[0].relpath>
     oi = argv.index("-o")
     assert argv[oi + 1] == str(work_dir / "out" / "frame_####")  # вывод в work_dir/out
+    assert render_device.build_script("CPU") in argv  # локальная настройка воркера
     # воркер НЕ закрывает чужую задачу — она осталась RENDERING (не DONE)
     assert qm.db.get_job(foreign["id"])["status"] == JobStatus.RENDERING.value
 

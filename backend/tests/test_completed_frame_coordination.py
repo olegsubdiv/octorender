@@ -1,12 +1,16 @@
 """Регрессии живой фермы: готовые файлы не становятся работой нового воркера."""
+import hashlib
 import json
 import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from rman.db import Database
 from rman.net.claims import ClaimsRuntime
+from rman.net.delivery import owner_receive_frame
+from rman.net.replication import apply_event, frame_event, job_event, merge_snapshot
 from rman.net.service import NetworkService
 from rman.queue_manager import QueueManager
 
@@ -32,7 +36,7 @@ def test_existing_files_registered_before_enabling_and_announced(tmp_path):
     db, qm, job, out = make_manager(tmp_path)
     db.update_job(job["id"], enabled=0)
     for frame in (1, 2, 3):
-        (out / f"f_{frame:04d}.png").write_bytes(b"old-image")
+        Image.new("RGB", (2, 2)).save(out / f"f_{frame:04d}.png")
     (out / "f_0004.png").touch()  # заглушка не является готовым кадром
     events = []
     qm.bus.subscribe(events.append)
@@ -209,20 +213,21 @@ async def test_worker_rerenders_old_output_after_owner_generation_reset(tmp_path
 async def test_owner_generation_reset_preserves_real_output(tmp_path):
     db, qm, job, out = make_manager(tmp_path, end=1)
     output = out / "f_0001.png"
-    output.write_bytes(b"owner original image")
+    Image.new("RGB", (2, 2)).save(output)
+    original = output.read_bytes()
     db.update_frame(job["id"], 1, generation=1)
     qm.runner_factory = lambda *args: pytest.fail("готовый кадр владельца не рендерится")
 
     await qm._run_job(job)
 
-    assert output.read_bytes() == b"owner original image"
+    assert output.read_bytes() == original
     assert db.get_frame(job["id"], 1)["status"] == "DONE"
 
 
 def test_existing_owner_file_repairs_remote_path_without_losing_provenance(tmp_path):
     db, qm, job, out = make_manager(tmp_path, end=1)
     output = out / "f_0001.png"
-    output.write_bytes(b"owner original image")
+    Image.new("RGB", (2, 2)).save(output)
     db.update_frame(job["id"], 1, status="DONE", output_file="remote/work.png",
                     node_id="original-worker", started_at=10.0, finished_at=20.0,
                     generation=2, delivered=0)
@@ -240,3 +245,81 @@ def test_existing_owner_file_repairs_remote_path_without_losing_provenance(tmp_p
     event = next(event for event in events if event["type"] == "frame_repl")
     assert event["fields"]["output_file"] == str(output)
     assert event["fields"]["generation"] == 2
+
+
+def test_duplicate_delivery_acknowledges_existing_owner_file_and_closes_job(tmp_path):
+    db, qm, job, out = make_manager(tmp_path, end=1)
+    jid = job["id"]
+    db.update_job(jid, status="RENDERING")
+    output = out / "f_0001.png"
+    Image.new("RGB", (2, 2)).save(output)
+    original = output.read_bytes()
+    worker_result = frame_event(jid, 1, {"status": "DONE", "node_id": "worker",
+                                        "output_file": "remote/work.png", "delivered": 0})
+    assert apply_event(db, worker_result)
+    assert qm.job_out(jid)["frames_done"] == 1
+    assert qm.job_out(jid)["frames_awaiting_delivery"] == 1
+    qm.owner_completion_check(jid)
+    assert qm.job_out(jid)["status"] == "RENDERING"
+
+    sha = hashlib.sha256(original).hexdigest()
+    assert owner_receive_frame(qm, jid, 1, sha, "worker", original) == {
+        "ok": True, "duplicate": True,
+    }
+    late_job = job_event({**db.get_job(jid), "status": "RENDERING",
+                          "rev": db.get_job(jid)["rev"] + 1, "rev_origin": "worker"})
+    assert merge_snapshot(db, {"jobs": [late_job["job"]], "frames": [worker_result]}) == 0
+    row = db.get_frame(jid, 1)
+    assert row["delivered"] == 1 and row["output_file"] == str(output)
+    assert qm.job_out(jid)["status"] == "DONE"
+    assert qm.job_out(jid)["frames_awaiting_delivery"] == 0
+    assert output.read_bytes() == original
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_idle_owner_recovers_reset_frame_with_old_live_claim(tmp_path, restart):
+    db, qm, job, out = make_manager(tmp_path, end=1)
+    jid = job["id"]
+    db.update_job(jid, status="RENDERING")
+    output = out / "f_0001.png"
+    Image.new("RGB", (2, 2)).save(output)
+    original = output.read_bytes()
+    db.update_frame(jid, 1, status="PENDING", delivered=0, generation=2)
+    now = time.time()
+    db.upsert_peer("other", "Other", "127.0.0.1", 8720, now, "{}")
+    db.upsert_claim(jid, 1, "other", now - 3600)
+    assert not qm._has_free_frame(jid)
+
+    if restart:
+        qm = QueueManager(db, tmp_path, lambda _: "blender", node_id="owner")
+    else:
+        qm._sweep_owner_completions()
+    sha = hashlib.sha256(original).hexdigest()
+    assert owner_receive_frame(qm, jid, 1, sha, "other", original, generation=1)["stale"]
+    job_out = qm.job_out(jid)
+    assert (job_out["status"], job_out["frames_done"]) == ("DONE", 1)
+    assert db.get_frame(jid, 1)["generation"] == 2
+    assert output.read_bytes() == original
+
+
+def test_truncated_png_does_not_acknowledge_delivery_or_block_requeue(tmp_path):
+    db, qm, job, out = make_manager(tmp_path, end=1)
+    jid = job["id"]
+    db.update_job(jid, status="RENDERING")
+    output = out / "f_0001.png"
+    Image.new("RGB", (2, 2)).save(output)
+    output.write_bytes(output.read_bytes()[:-12])   # нет завершающего блока PNG
+    now = time.time()
+    db.upsert_peer("other", "Other", "127.0.0.1", 8720, now, "{}")
+    db.upsert_claim(jid, 1, "other", now - 3600)
+    db.update_frame(jid, 1, status="DONE", delivered=0, node_id="other",
+                    output_file="remote/work.png")
+
+    result = owner_receive_frame(qm, jid, 1, "bad-hash", "other", b"invalid")
+    assert not result["ok"]
+    qm._delivery_grace_s = 0
+    qm._sweep_owner_completions()
+
+    assert (qm.job_out(jid)["status"], qm.job_out(jid)["frames_done"]) == ("QUEUED", 0)
+    assert db.get_frame(jid, 1)["generation"] == 1
+    assert not db.claims(jid)

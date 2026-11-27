@@ -580,19 +580,28 @@ class Database:
                 f"UPDATE frames SET {cols}, generation=generation+1"
                 " WHERE job_id=? AND frame=? AND status=?",
                 (*fields.values(), job_id, frame, FrameStatus.DONE.value))
+            if cur.rowcount:
+                # Старый клейм относится к завершённому проходу. Живой
+                # воркер может давно рендерить другую задачу.
+                self.conn.execute("DELETE FROM claims WHERE job_id=? AND frame=?",
+                                  (job_id, frame))
             self.conn.commit()
             return cur.rowcount > 0
 
     def frame_counts(self, job_id) -> dict:
         with self._lock:
             cur = self.conn.execute(
-                "SELECT status, COUNT(*) AS n FROM frames WHERE job_id=? GROUP BY status",
+                "SELECT status, COUNT(*) AS n, SUM(delivered=0) AS undelivered "
+                "FROM frames WHERE job_id=? GROUP BY status",
                 (job_id,))
-            by = {r["status"]: r["n"] for r in cur.fetchall()}
+            rows = cur.fetchall()
+            by = {r["status"]: r["n"] for r in rows}
             return {
                 "total": sum(by.values()),
                 "done": by.get(FrameStatus.DONE.value, 0),
                 "failed": by.get(FrameStatus.FAILED.value, 0),
+                "awaiting_delivery": next((r["undelivered"] for r in rows
+                                           if r["status"] == FrameStatus.DONE.value), 0),
             }
 
     def first_pending_frame(self, job_id) -> int | None:

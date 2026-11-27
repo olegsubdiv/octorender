@@ -51,6 +51,11 @@ def _apply_job_upsert(db, job: dict) -> bool:
     if local is None:
         db.insert_job_row(job)
         return True
+    owner = local["owner_id"]
+    if (owner is not None and local["status"] == "DONE"
+            and (local["rev_origin"] == owner or db.node_id == owner)
+            and job["status"] == "RENDERING" and job.get("rev_origin") != owner):
+        return False  # запоздалый старт воркера не открывает завершённую владельцем задачу
     key_in = (job["rev"], job.get("rev_origin") or "")
     key_loc = (local["rev"], local.get("rev_origin") or "")
     wins = key_in[0] > key_loc[0] or (
@@ -76,7 +81,8 @@ def _apply_job_upsert(db, job: dict) -> bool:
 def apply_event(db, event: dict) -> bool:
     t = event["type"]
     if t == "job_upsert":
-        return _apply_job_upsert(db, event["job"])
+        with db._lock:
+            return _apply_job_upsert(db, event["job"])
     if t == "job_delete":
         if db.is_tombstoned(event["job_id"]):
             return False

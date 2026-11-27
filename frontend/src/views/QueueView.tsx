@@ -3,7 +3,7 @@ import { api } from "../api";
 import { native } from "../native";
 import { t } from "../strings";
 import { formatDurationShort, queueEtaSeconds, renderStatusKey, sortedJobs, splitFinished } from "../format";
-import { orderedJobs, pluralRu } from "../net-ui";
+import { currentRender, orderedJobs, pluralRu } from "../net-ui";
 import SectionLabel from "../components/ui/SectionLabel";
 import type { Job, NetContext } from "../types";
 import type { StoreState } from "../store";
@@ -26,14 +26,15 @@ export default function QueueView({ state }: { state: StoreState }) {
   const jobs = sortedJobs(state.jobs);
   const open = jobs.find((j) => j.id === openId);
   const reportError = (e: Error) => setActionError(e.message);
-  const active =
-    jobs.find((j) => j.local_phase != null)
-    ?? jobs.find((j) => j.current_frame != null)
-    ?? jobs.find((j) => j.status === "RENDERING");
+  const myId = state.settings["node_id"] as string | undefined;
+  const render = currentRender(jobs, state.peers, myId ?? null);
+  const active = render?.job;
+  const progress = active?.current_frame != null ? state.lastProgress[active.id] : undefined;
   const queueEta = state.renderOn && active ? queueEtaSeconds(jobs) : null;
   const rest = jobs.filter((j) => j.id !== active?.id);
   const { pending, finished } = splitFinished(rest);
-  const myId = state.settings["node_id"] as string | undefined;
+  const hasWaitingJobs = pending.some((j) => j.local_phase != null || j.status === "ANALYZING"
+    || j.status === "RENDERING" || (j.status === "QUEUED" && j.enabled));
   // «очистить» у Завершённых: свои — удалить везде, чужие DONE — скрыть у
   // себя (спека 2026-07-26); считаем один раз для кнопки и поповера
   const { toDelete: finishedToDelete, toHide: finishedToHide } = partitionFinished(finished, myId ?? null);
@@ -55,8 +56,8 @@ export default function QueueView({ state }: { state: StoreState }) {
   const ownRest = restOrdered.filter((j) => !isForeign(j));
   const foreignRest = restOrdered.filter((j) => isForeign(j));
   const selfActiveJobId =
-    jobs.find((j) => j.local_phase != null)?.id
-    ?? jobs.find((j) => j.current_frame != null)?.id
+    (active?.current_frame != null ? active.id : null)
+    ?? pending.find((j) => j.status !== "ANALYZING" && j.local_phase != null)?.id
     ?? null;
   const net: NetContext = {
     peers: state.peers,
@@ -92,7 +93,7 @@ export default function QueueView({ state }: { state: StoreState }) {
           <h1 className="text-[26px] font-bold tracking-tight leading-tight">{t("queue")}</h1>
           <span className="text-[13px] text-dim">
             {jobs.length} {pluralRu(jobs.length, t("taskForms").split("|") as [string, string, string])}
-            {" · "}{t(renderStatusKey(state.renderOn, active != null))}
+            {" · "}{t(renderStatusKey(state.renderOn, active != null, hasWaitingJobs))}
             {queueEta != null && <>{" · "}{t("etaShort")} ≈ {formatDurationShort(queueEta)}</>}
           </span>
         </div>
@@ -125,7 +126,8 @@ export default function QueueView({ state }: { state: StoreState }) {
       )}
       <div ref={activePanelRef} className="rounded-xl transition-shadow">
         <CurrentRenderPanel job={active ?? null}
-                            progress={active ? state.lastProgress[active.id] : undefined}
+                            frame={render?.frame ?? null}
+                            progress={progress?.frame === render?.frame ? progress : undefined}
                             onOpen={() => active && setOpenId(active.id)}
                             onError={reportError}
                             ownerName={active ? ownerNameOf(active) : null}

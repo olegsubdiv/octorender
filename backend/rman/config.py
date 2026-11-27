@@ -4,13 +4,14 @@ import threading
 from pathlib import Path
 
 APP_NAME = "RenderManager"
-APP_VERSION = "0.9.8-beta"  # бампается при каждом релизе
+APP_VERSION = "0.9.11-beta"  # бампается при каждом релизе (docs/RELEASE.md)
 
 DEFAULT_SETTINGS = {
     "language": "ru",
     "extra_blender_paths": [],
     "port": 8720,
     "render_low_priority": True,
+    "render_device": "AUTO",
     "udp_port": 8722,
     "claim_ttl_s": 60,
     "net_online": True,

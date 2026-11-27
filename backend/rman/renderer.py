@@ -42,7 +42,8 @@ def ext_for_format(file_format: str | None) -> str:
 def build_args(blender_exe: str, blend_path: str, scene: str | None,
                start: int, end: int, output_override: str | None = None,
                pre_script: str | None = None,
-               extra_args: list[str] | None = None) -> list[str]:
+               extra_args: list[str] | None = None,
+               device_script: str = "") -> list[str]:
     args = [blender_exe, "-b", blend_path]
     if scene:
         args += ["-S", scene]
@@ -55,6 +56,10 @@ def build_args(blender_exe: str, blend_path: str, scene: str | None,
     # -s/-e/-a — диапазон и запуск анимации остаются последними
     if extra_args:
         args += list(extra_args)
+    if device_script:
+        # Учитываем движок после локальных extra_args. Blender должен
+        # прервать запуск, если явно выбранное устройство недоступно.
+        args += ["--python-exit-code", "23", "--python-expr", device_script]
     args += ["-s", str(start), "-e", str(end), "-a"]
     return args
 

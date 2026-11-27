@@ -24,6 +24,12 @@ export interface NodeResult {
   restarting?: boolean;
 }
 
+export interface RenderDevice {
+  value: string;
+  name: string;
+  backend: string;
+}
+
 export const api = {
   checkUpdates: () => req<UpdateStatus>("/api/updates/check", { method: "POST" }),
   installUpdate: () => req<UpdateStatus>("/api/updates/install", { method: "POST" }),
@@ -61,6 +67,7 @@ export const api = {
   putSettings: (partial: Record<string, unknown>) =>
     req("/api/settings", { method: "PUT", body: JSON.stringify(partial) }),
   scanBlenders: () => req("/api/blenders/scan", { method: "POST" }),
+  getRenderDevices: () => req<RenderDevice[]>("/api/blenders/render-devices"),
   // спека 2026-09-21: диагностика и деплой по выбранным машинам
   collectLogs: (nodeIds: string[]) =>
     req<{ path: string; dir: string; results: NodeResult[] }>("/api/logs/collect", {

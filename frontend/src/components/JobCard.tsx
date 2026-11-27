@@ -93,7 +93,12 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
     api.retryJob(job.id).catch(onError);
   };
   const canRetry = job.status === "ERROR" || job.status === "CANCELED";
+  const completed = job.status === "DONE";
+  const emphasis = completed ? "opacity-65 hover:opacity-90 focus-within:opacity-100" : "";
   const workers = net ? workersOnJob(job.id, net.peers, net.self, net.selfActiveJobId, job.current_frame) : [];
+  const renderingWorkers = workers.filter((worker) => worker.phase === "rendering");
+  const preparing = job.status === "ANALYZING"
+    || (job.local_phase != null && job.current_frame == null && renderingWorkers.length === 0);
   const ownerOnline = !net || !job.owner_id || job.owner_id === net.self?.node_id
     ? true
     : (net.peers.find((p) => p.node_id === job.owner_id)?.online ?? false);
@@ -105,7 +110,7 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
   const action = trashAction(job, selfId);
   // заливка прогресса: активная — фирменный градиент, готовая — зелёная,
   // остальные — нейтральная, чтобы очередь не пестрила
-  const bar = job.status === "DONE" ? "bg-ok"
+  const bar = completed ? "bg-ok"
     : job.status === "RENDERING" ? "bg-gradient-to-r from-accent2 to-accent"
     : "bg-white/20";
   return (
@@ -116,9 +121,9 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
          }}
          onPointerDown={() => setScrub(null)}
          className={`relative overflow-hidden rounded-[14px] bg-panel border border-border
-                     px-[18px] pt-4 pb-3.5 flex flex-col gap-3 transition-colors
+                     px-[18px] pt-4 pb-3.5 flex flex-col gap-3 transition-[opacity,border-color]
                      hover:border-white/10${unapproved ? " pr-40" : ""}${
-                     onOpen ? " cursor-pointer" : ""}${job.enabled ? "" : " opacity-50"}`}>
+                     onOpen ? " cursor-pointer" : ""} ${emphasis}`}>
       {unapproved && (
         <button onClick={approve} title={t("approve")} aria-label={t("approve")}
                 className="approve-target absolute right-4 top-1/2 -translate-y-1/2 z-10
@@ -129,8 +134,8 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
           <span className="text-sm">{t("enabled")}</span>
         </button>
       )}
-      <div className="flex items-center gap-3">
-        <div className="flex items-baseline gap-2 min-w-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-[1_1_22rem] items-center gap-2">
           <svg width="10" height="14" viewBox="0 0 10 14" fill="none"
                aria-hidden
                className="text-dim shrink-0 cursor-grab self-center">
@@ -157,7 +162,7 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
             </span>
           )}
           {job.scene && (
-            <span className="text-xs text-dim bg-white/5 px-2 py-0.5 rounded-md shrink-0">
+            <span title={job.scene} className="max-w-32 min-w-0 truncate rounded-md bg-white/5 px-2 py-0.5 text-xs text-dim">
               {job.scene}
             </span>
           )}
@@ -168,40 +173,39 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
             </span>
           )}
         </div>
-        <div className="flex-1" />
-        {job.avg_frame_seconds != null && (
-          <span className="text-xs text-dim shrink-0 tabular-nums">
-            {t("avgShort")} <b className="text-hi font-semibold">{formatDurationShort(job.avg_frame_seconds)}</b>
-          </span>
-        )}
-        {eta != null && eta > 0 && job.status !== "DONE" && (
-          <span className="text-xs text-dim shrink-0 tabular-nums">
-            {t("etaShort")} <b className="text-hi font-semibold">~ {formatDurationShort(eta)}</b>
-          </span>
-        )}
-        <StatusBadge status={job.status} />
-        {!unapproved && (
-          <Toggle size="sm" checked={job.enabled} label={t("enabled")}
-                  onChange={(v) => api.setJobEnabled(job.id, v).catch(onError)} />
-        )}
-        {canRetry && (
-          <button onClick={retry} title={t("retry")} aria-label={t("retry")}
-                  className="px-2.5 py-1.5 rounded-lg text-xs text-dim
-                             hover:text-accent hover:bg-white/5 transition">{t("retry")}</button>
-        )}
-        {job.status === "DONE" && <OpenOutputFolderButton key={job.id} jobId={job.id} onError={onError} />}
-        <button ref={trashRef} onClick={del} title={action === "hide" ? t("hide") : t("del")}
-                aria-label={action === "hide" ? t("hide") : t("del")}
-                aria-expanded={confirmOpen}
-                className={`w-7 h-7 rounded-lg flex items-center justify-center transition
-                            hover:text-err hover:bg-err/10 ${
-                            confirmOpen ? "text-[#E37070] bg-[rgba(224,82,82,0.12)]" : "text-dim"}`}>
-          <TrashIcon />
-        </button>
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-3">
+          {job.avg_frame_seconds != null && (
+            <span className="text-xs text-dim shrink-0 tabular-nums">
+              {t("avgShort")} <b className="text-hi font-semibold">{formatDurationShort(job.avg_frame_seconds)}</b>
+            </span>
+          )}
+          {eta != null && eta > 0 && !completed && (
+            <span className="text-xs text-dim shrink-0 tabular-nums">
+              {t("etaShort")} <b className="text-hi font-semibold">~ {formatDurationShort(eta)}</b>
+            </span>
+          )}
+          <StatusBadge status={job.status} />
+          {!unapproved && (
+            <Toggle size="sm" checked={job.enabled} label={t("enabled")}
+                    onChange={(v) => api.setJobEnabled(job.id, v).catch(onError)} />
+          )}
+          {canRetry && (
+            <button onClick={retry} title={t("retry")} aria-label={t("retry")}
+                    className="px-2.5 py-1.5 rounded-lg text-xs text-dim
+                               hover:text-accent hover:bg-white/5 transition">{t("retry")}</button>
+          )}
+          {completed && <OpenOutputFolderButton key={job.id} jobId={job.id} onError={onError} />}
+          <button ref={trashRef} onClick={del} title={action === "hide" ? t("hide") : t("del")}
+                  aria-label={action === "hide" ? t("hide") : t("del")}
+                  aria-expanded={confirmOpen}
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition
+                              hover:text-err hover:bg-err/10 ${
+                              confirmOpen ? "text-[#E37070] bg-[rgba(224,82,82,0.12)]" : "text-dim"}`}>
+            <TrashIcon />
+          </button>
+        </div>
       </div>
-      {job.status === "ANALYZING" ? (
-        // длительность анализа неизвестна: бегущая полоса вместо мёртвых
-        // «0 / 0 кадров» — видно, что работа идёт, пока задача ждёт апрува
+      {preparing ? (
         <div className="flex items-center gap-3.5">
           <div className="indeterminate-bar relative flex-1 h-1.5 rounded-[3px]
                           bg-white/5 overflow-hidden" />
@@ -225,9 +229,9 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
             job.status === "RENDERING" ? "text-soft" : "text-mid"}`}>{pct}%</span>
         </div>
       )}
-      {(workers.length > 0 || job.status === "RENDERING" || delivery !== "none" || offline) && (
+      {(renderingWorkers.length > 0 || delivery !== "none" || offline) && (
         <div className="flex items-center gap-3 text-xs">
-          {(workers.length > 0 || job.status === "RENDERING") && <WorkerAvatars workers={workers} />}
+          {renderingWorkers.length > 0 && <WorkerAvatars workers={renderingWorkers} />}
           {delivery !== "none" && (
             <span className={delivery === "warn" ? "text-warn" : "text-dim"}>
               ↑ {job.frames_awaiting_delivery} {t("awaitingDelivery")}
@@ -239,8 +243,8 @@ export default function JobCard({ job, onOpen, onError, ownerName, net, hero = f
         </div>
       )}
       {job.error && (
-        <div className={`text-xs ${job.status === "DONE" ? "text-dim" : "text-err"}`}>
-          {job.status === "DONE" ? t("noteLabel") : t("errorLabel")}: {job.error}
+        <div className={`text-xs ${completed ? "text-dim" : "text-err"}`}>
+          {completed ? t("noteLabel") : t("errorLabel")}: {job.error}
         </div>
       )}
       {confirmOpen && trashRef.current && (

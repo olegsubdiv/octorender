@@ -229,6 +229,9 @@ class QueueManager:
                     if f["status"] == FrameStatus.RENDERING.value:
                         self.db.update_frame(job["id"], f["frame"],
                                              status=FrameStatus.PENDING.value)
+                if job["owner_id"] in (None, self.node_id):
+                    self._record_existing_frames(job["id"])
+                    self.owner_completion_check(job["id"])
         # сироты packed-копий и рабочих папок: задача удалена, пока сервис был
         # выключен. Плюс .tmp-огрызки упаковки, оборванной смертью процесса.
         try:
@@ -370,9 +373,9 @@ class QueueManager:
                 packed_blend_path=packed_path,
                 status=JobStatus.QUEUED.value, error=None,
                 output_resolved=output_resolved)
-            self._record_existing_frames(job_id)
             self._emit_job(job_id)
-            self._record_existing_frames(job_id, publish=True)
+            if self._record_existing_frames(job_id, publish=True):
+                self._emit_job(job_id)
         except Exception as e:
             if isinstance(e, blend_probe.ProbeError) and e.details:
                 msg = f"{e}: {e.details[-500:]}"
@@ -514,7 +517,7 @@ class QueueManager:
 
     def _record_existing_frames(self, job_id: str, publish: bool = False) -> int:
         """Подхватить реальные кадры владельца, включая рендер вне менеджера."""
-        from .net.delivery import frame_filename, _job_output_template
+        from .net.delivery import frame_file_stat, frame_filename, owner_output_location
 
         job = self.db.get_job(job_id)
         if job is None or job["owner_id"] not in (None, self.node_id):
@@ -523,45 +526,34 @@ class QueueManager:
                       if s["name"] == job["scene"]), None)
         if scene is None or not scene.get("composite_linked", True):
             return 0
-        template = _job_output_template(job, self.effective_output(job))
-        out_dir = output_dir_for(job["blend_path"], template)
-        if out_dir is None:
-            return 0
+        template, out_dir = owner_output_location(self, job)
         found = 0
         for row in self.db.frames(job_id):
             frame = row["frame"]
             if self._active_job_id == job_id and self._current_frame == frame:
                 continue  # начатый Blender файл ещё может быть неполным
             path = out_dir / frame_filename(template, frame, job["file_format"])
-            try:
-                stat = path.stat()
-                if not path.is_file() or stat.st_size <= 0:
+            done = row["status"] == FrameStatus.DONE.value
+            if done and row["delivered"] and row["output_file"]:
+                saved_path = Path(row["output_file"])
+                if saved_path == path or (row["node_id"] in (None, self.node_id)
+                                          and frame_file_stat(saved_path)):
                     continue
-            except OSError:
+            info = frame_file_stat(path, verify_png=job["file_format"] == "PNG")
+            if info is None:
                 continue
-            if row["status"] != FrameStatus.DONE.value:
-                fields = {"status": FrameStatus.DONE.value, "output_file": str(path),
-                          "node_id": self.node_id, "delivered": 1,
-                          "started_at": None, "finished_at": stat.st_mtime,
-                          "generation": row["generation"]}
-                self.db.mark_frame_done_if_not(job_id, frame,
-                                               expected_generation=row["generation"], **fields)
+            with self.db._lock:
+                if self.db.get_job(job_id) != job or self.db.get_frame(job_id, frame) != row:
+                    continue  # задача либо кадр изменились после проверки файла
+                fields = {"output_file": str(path), "delivered": 1}
+                if not done:
+                    fields.update(status=FrameStatus.DONE.value, node_id=self.node_id,
+                                  started_at=None, finished_at=info.st_mtime)
+                self.db.update_frame(job_id, frame, **fields)
                 found += 1
-            else:
-                # Старые реплики могли затереть путь владельца временным
-                # путём воркера. Файл уже найден по каноническому шаблону;
-                # восстановим только доставку и путь, сохранив автора/время.
-                with self.db._lock:
-                    fresh = self.db.get_frame(job_id, frame)
-                    if (fresh and fresh["status"] == FrameStatus.DONE.value
-                            and fresh["generation"] == row["generation"]):
-                        self.db.update_frame(job_id, frame,
-                                             output_file=str(path), delivered=1)
             if publish:
-                fresh = self.db.get_frame(job_id, frame)
-                if fresh and fresh["status"] == FrameStatus.DONE.value:
-                    self.bus.emit({"type": "frame_repl", "job_id": job_id,
-                                   "frame": frame, "fields": fresh})
+                self.bus.emit({"type": "frame_repl", "job_id": job_id, "frame": frame,
+                               "fields": {**row, **fields}})
         if found:
             log.info("найдены существующие кадры %s: %s", job_id[:8], found)
         return found
@@ -915,9 +907,12 @@ class QueueManager:
         job["render_started_at"] = self.db.render_started_at(job_id)
         last = self.db.last_done_frame(job_id)
         job["last_output_file"] = last["output_file"] if last else None
-        job["frames_awaiting_delivery"] = (
+        outgoing = (
             self.delivery.pending_count(job_id)
             if getattr(self, "delivery", None) else 0)
+        job["frames_awaiting_delivery"] = (
+            max(outgoing, counts["awaiting_delivery"])
+            if job["owner_id"] in (None, self.node_id) else outgoing)
         out = self.effective_output(job)  # B6: раскрытый путь, а не сырой шаблон
         if not out:
             sc = next((s for s in job["scenes"] if s["name"] == job["scene"]), None)
@@ -1184,17 +1179,14 @@ class QueueManager:
                     or job["status"] != JobStatus.RENDERING.value
                     or job_id == self._active_job_id):
                 return  # отмена/доставка могли опередить фоновый свип
+            recovered = self._record_existing_frames(job_id, publish=True)
             self._release_unclaimed_rendering_frames(job_id)
             ttl = self.claims.ttl_s if self.claims else 60
             live = {p["node_id"] for p in self.peers_provider()
                     if p["last_seen"] > time.time() - ttl}
             for f in self.db.frames(job_id):
-                remote_missing = (
-                    f["status"] == FrameStatus.DONE.value
-                    and f["node_id"] not in (None, self.node_id)
-                    and not (f["output_file"] and Path(f["output_file"]).exists()))
                 key = (job_id, f["frame"])
-                if not remote_missing:
+                if not self._awaits_frame_delivery(f):
                     self._awaiting_delivery.pop(key, None)
                     continue
                 first_seen = self._awaiting_delivery.setdefault(key, time.time())
@@ -1214,6 +1206,16 @@ class QueueManager:
                 self._emit_job(job_id)
                 return
             self.owner_completion_check(job_id)
+            if recovered and self.db.get_job(job_id)["status"] == JobStatus.RENDERING.value:
+                self._emit_job(job_id)
+
+    def _awaits_frame_delivery(self, frame: dict) -> bool:
+        from .net.delivery import frame_file_stat
+
+        return (frame["status"] == FrameStatus.DONE.value
+                and frame["node_id"] not in (None, self.node_id)
+                and (not frame["delivered"] or not frame["output_file"]
+                     or frame_file_stat(Path(frame["output_file"])) is None))
 
     def _heal_missing_local_frames(self, job_id) -> bool:
         """Свои (локально отрендеренные) DONE-кадры, чьего файла нет на диске —
@@ -1294,9 +1296,7 @@ class QueueManager:
                 return
             # DONE-кадры удалённых воркеров, чей файл ещё не долетел — ждём
             # доставки, задачу не закрываем (закроется, когда файлы приедут)
-            if any(f["node_id"] not in (None, self.node_id)
-                   and not (f["output_file"] and Path(f["output_file"]).exists())
-                   for f in frames):
+            if any(self._awaits_frame_delivery(f) for f in frames):
                 return
             self.db.update_job(job_id, status=JobStatus.DONE.value, error=note)
             self._emit_job(job_id)
@@ -1350,10 +1350,7 @@ class QueueManager:
             elif self._has_free_frame(job_id):
                 self.db.update_job(job_id, status=JobStatus.QUEUED.value)
             elif (self._unfinished_frames_under_live_claims(job_id)
-                  or any(f["status"] == FrameStatus.DONE.value
-                         and f["node_id"] not in (None, self.node_id)
-                         and not (f["output_file"] and Path(f["output_file"]).exists())
-                         for f in frames)):
+                  or any(self._awaits_frame_delivery(f) for f in frames)):
                 # Ждём чужой работы: кадры дорабатывают живые воркеры либо готовый
                 # кадр ещё в доставке. RENDERING выставляем ЯВНО, а не «оставляем»:
                 # на пути РАННЕГО ВЫХОДА _run_job задача ещё QUEUED (RENDERING
@@ -1486,7 +1483,7 @@ class QueueManager:
             self._emit_job(job_id)
 
         # --- сетевой рендер: клеймы + цифровые плейсхолдеры + доставка кадров ---
-        from .net.delivery import frame_filename  # ленивый: delivery тянет output_dir_for отсюда
+        from .net.delivery import frame_file_stat, frame_filename
         networked = self.claims is not None and self._job_is_networked(job_id)
         # ЭФФЕКТИВНЫЙ шаблон вывода: у владельца без output_override Blender пишет
         # по output_path сцены — плейсхолдеры должны лечь ровно туда, иначе
@@ -1577,7 +1574,8 @@ class QueueManager:
                 return  # другой узел/владелец уже закрыл этот кадр
             fields = {"status": FrameStatus.DONE.value,
                      "output_file": path, "finished_at": time.time(),
-                     "generation": generation, "node_id": self.node_id}
+                     "generation": generation, "node_id": self.node_id,
+                     "delivered": int(not foreign)}
             if networked:
                 if not self.db.mark_frame_done_if_not(
                         job_id, frame, expected_generation=generation, **fields):
@@ -1696,17 +1694,19 @@ class QueueManager:
                 # placeholdered (он живёт лишь один _run_job, файлы — дольше).
                 frame = event.get("frame")
                 path = event.get("path")
-                real = False
-                if path:
-                    try:
-                        real = Path(path).stat().st_size > 0
-                    except OSError:
-                        real = False
-                if frame is not None and real:
-                    skipped += 1
+                if frame is not None and path:
                     row = self.db.get_frame(job_id, frame)
+                    if row and row["status"] == FrameStatus.DONE.value:
+                        return
+                    if frame_file_stat(Path(path), verify_png=file_format == "PNG") is None:
+                        return
+                    skipped += 1
+                    if foreign:
+                        _close_frame(frame, path)
+                        return
                     fields = {"status": FrameStatus.DONE.value, "output_file": path,
-                              "generation": row["generation"] if row else 0}
+                              "generation": row["generation"] if row else 0,
+                              "delivered": 1}
                     self.db.update_frame(job_id, frame, **fields)
                     self.bus.emit({"type": "frame_repl", "job_id": job_id,
                                   "frame": frame, "fields": fields})
@@ -1830,9 +1830,12 @@ class QueueManager:
                 except Exception:
                     log.warning(f"bad extra_args: job_id={job_id}")
                     extra = []
+                from . import config, render_device
+                device_script = render_device.build_script(
+                    config.load_settings().get("render_device"))
                 argv = build_args(exe, blend_path, job["scene"], holes[0], holes[-1],
                                   output_override, pre_script=pre_script,
-                                  extra_args=extra)
+                                  extra_args=extra, device_script=device_script)
                 runner = self.runner_factory(argv, log_path)
                 self._active_runner = runner
                 try:
@@ -1847,7 +1850,7 @@ class QueueManager:
                 # его кандидат-фолбэк (не основной Saved:, если основной так и
                 # не пришёл) применяем здесь явно
                 last_frame = self._current_frame
-                # диагностика (2026-09-21, worker: проходы обрывались без
+                # диагностика (2026-09-21, HEMATOGEN: проходы обрывались без
                 # «Blender quit») — чем кончился проход и кто его прервал
                 log.info("проход рендера %s завершён: code=%s pause=%s cancel=%s "
                          "preempt=%s кадр=%s", job_id[:8], code,

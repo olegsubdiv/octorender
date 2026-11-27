@@ -37,6 +37,28 @@ export function parsePeerWork(peer: Peer): { job_id: string; frame: number | nul
   return w && w.job_id ? { job_id: w.job_id, frame: w.frame ?? null } : null;
 }
 
+/** Статус RENDERING может означать ожидание доставки или воркера. */
+export function currentRender(jobs: Job[], peers: Peer[], selfId: string | null):
+  { job: Job; frame: number } | undefined {
+  const rendering = jobs.filter((job) => job.status === "RENDERING");
+  const local = rendering.find((job) => job.current_frame != null);
+  if (local?.current_frame != null) return { job: local, frame: local.current_frame };
+
+  const peerFrames = new Map<string, number>();
+  for (const peer of peers) {
+    if (!peer.online || peer.node_id === selfId) continue;
+    const status = parsePeerStatus(peer);
+    const work = status?.work;
+    if (status?.compatible !== false && work?.frame != null && !peerFrames.has(work.job_id)) {
+      peerFrames.set(work.job_id, work.frame);
+    }
+  }
+  for (const job of rendering) {
+    const frame = peerFrames.get(job.id);
+    if (frame != null) return { job, frame };
+  }
+}
+
 export function workersOnJob(
   jobId: string, peers: Peer[],
   self: { node_id: string; name: string } | null,

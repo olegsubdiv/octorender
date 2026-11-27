@@ -122,28 +122,23 @@ class ClaimsRuntime:
         peers = {p["node_id"]: p for p in self.db.peers()}
         jobs = self.db.list_jobs()
         all_claims = [(job["id"], c) for job in jobs for c in self.db.claims(job["id"])]
+        node_ids = set(peers) | {c["node_id"] for _, c in all_claims}
+        dead_nodes = {nid for nid in node_ids - {self.node_id} if not self.peer_allowed(nid)}
 
-        dead_nodes: set[str] = set()
         for node_id, p in peers.items():
             if node_id == self.node_id:
                 continue
-            if not self.peer_allowed(node_id) or p["last_seen"] < now - self.ttl_s:
+            if p["last_seen"] < now - self.ttl_s:
                 dead_nodes.add(node_id)
 
         # неизвестные узлы (нет записи в peers — например, ещё не успели
         # анонситься) получают отсрочку по возрасту самого клейма: свежий
         # клейм от только что появившегося узла не должен протухать раньше
         # ttl только из-за того, что discovery ещё не долетел
-        for job_id, c in all_claims:
+        for _, c in all_claims:
             node_id = c["node_id"]
-            if node_id == self.node_id:
-                continue
-            if not self.peer_allowed(node_id):
-                dead_nodes.add(node_id)
-                continue
-            if node_id in peers:
-                continue
-            if c["claimed_at"] < now - self.ttl_s:
+            if (node_id != self.node_id and node_id not in peers
+                    and c["claimed_at"] < now - self.ttl_s):
                 dead_nodes.add(node_id)
 
         released = [(job_id, c["frame"]) for job_id, c in all_claims
@@ -178,15 +173,11 @@ class ClaimsRuntime:
         now = time.time()
         peers = {p["node_id"]: p for p in self.db.peers()}
         claims = [c for c in self.db.claims(job_id) if c["node_id"] != self.node_id]
-        dead: set[str] = set()
+        dead = {nid for nid in {c["node_id"] for c in claims} if not self.peer_allowed(nid)}
         for c in claims:
             node_id = c["node_id"]
             p = peers.get(node_id)
-            if not self.peer_allowed(node_id):
+            last_seen = p["last_seen"] if p is not None else c["claimed_at"]
+            if last_seen < now - self.ttl_s:
                 dead.add(node_id)
-            elif p is not None:
-                if not self.peer_allowed(node_id) or p["last_seen"] < now - self.ttl_s:
-                    dead.add(node_id)  # известный, но протухший узел
-            elif c["claimed_at"] < now - self.ttl_s:
-                dead.add(node_id)  # неизвестный узел с протухшим клеймом
         return {c["frame"] for c in claims if c["node_id"] not in dead}

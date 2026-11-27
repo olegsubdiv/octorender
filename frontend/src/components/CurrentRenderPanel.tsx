@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { native } from "../native";
 import { t } from "../strings";
-import { basename, formatClock } from "../format";
+import { formatClock } from "../format";
 import type { Job, NetContext, RenderProgress } from "../types";
 import JobCard from "./JobCard";
 import StatTile from "./ui/StatTile";
@@ -37,8 +37,8 @@ function HeroTitle({ live, right }: { live: boolean; right?: string }) {
   );
 }
 
-export default function CurrentRenderPanel({ job, progress, onOpen, onError, ownerName, net }: {
-  job: Job | null; progress?: RenderProgress; onOpen: () => void;
+export default function CurrentRenderPanel({ job, frame, progress, onOpen, onError, ownerName, net }: {
+  job: Job | null; frame: number | null; progress?: RenderProgress; onOpen: () => void;
   onError: (e: Error) => void; ownerName?: string | null; net?: NetContext;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -55,22 +55,7 @@ export default function CurrentRenderPanel({ job, progress, onOpen, onError, own
     );
   }
 
-  if (job.local_phase) {
-    return (
-      <Hero live>
-        <HeroTitle live />
-        <div className="px-1 py-1">
-          <div className="text-sm">
-            {t("preparingLabel")} <span className="font-semibold">{basename(job.blend_path)}</span>
-          </div>
-          <div className="mt-1 text-sm text-dim">{job.local_phase}</div>
-        </div>
-      </Hero>
-    );
-  }
-
   const isExr = (job.file_format ?? "").toUpperCase().startsWith("OPEN_EXR");
-  const cur = progress?.frame ?? job.current_frame;
 
   const openFile = () => {
     if (job.last_output_file) native()?.open_path(job.last_output_file).catch(onError);
@@ -106,8 +91,8 @@ export default function CurrentRenderPanel({ job, progress, onOpen, onError, own
         </div>
         <div className="flex-1 grid grid-cols-2 lg:grid-cols-4 gap-3 content-center">
           <StatTile label={t("frameLabel")} suffix={`/ ${job.frame_end}`}
-                    value={cur != null ? cur : "—"}
-                    pct={cur != null ? (cur / job.frame_end) * 100 : undefined} />
+                    value={frame ?? "—"}
+                    pct={frame != null ? (frame / job.frame_end) * 100 : undefined} />
           <StatTile label={t("samplesLabel")} tone="ok"
                     suffix={progress ? `/ ${progress.total}` : undefined}
                     value={progress ? progress.sample

@@ -12,12 +12,14 @@ import hashlib
 import json
 import math
 import re
+import stat
 import tempfile
 import threading
 import time
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from ..applog import log
 from .security import FarmAuth
@@ -66,6 +68,31 @@ def _job_output_template(job: dict, override: str | None) -> str | None:
     return out_tpl
 
 
+def owner_output_location(qm, job: dict) -> tuple[str | None, Path]:
+    template = _job_output_template(job, qm.effective_output(job))
+    directory = output_dir_for(job["blend_path"], template)
+    return template, directory if directory is not None else qm.data_dir / "received" / job["id"]
+
+
+def frame_file_stat(path: Path, *, verify_png: bool = False):
+    """Проверить готовый файл, не принимая заглушки и незаконченные PNG."""
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return None
+        if verify_png:
+            with path.open("rb") as stream:
+                stream.seek(-12, 2)
+                if stream.read() != b"\x00\x00\x00\x00IEND\xaeB`\x82":
+                    return None
+                stream.seek(0)
+                with Image.open(stream, formats=["PNG"]) as image:
+                    image.verify()
+        return info
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+        return None
+
+
 def owner_receive_frame(qm, job_id: str, frame: int, sha256: str, node_id: str,
                         data: bytes, generation: int = 0, *,
                         render_started_at: float | None = None,
@@ -112,10 +139,7 @@ def _owner_receive_locked(qm, job_id, frame, sha256, node_id, data, generation,
     # B6: владелец кладёт доставленный кадр по СВОЕМУ эффективному
     # (раскрытому) шаблону — воркер рендерил чужую задачу по локальному
     # временному пути и о токенах ничего не знает
-    out_tpl = _job_output_template(job, qm.effective_output(job))
-    out_dir = output_dir_for(job["blend_path"], out_tpl)
-    if out_dir is None:
-        out_dir = Path(qm.data_dir) / "received" / job_id
+    out_tpl, out_dir = owner_output_location(qm, job)
     dest = out_dir / frame_filename(out_tpl, frame, job.get("file_format"))
 
     # Дубль только если файл уже
@@ -123,12 +147,20 @@ def _owner_receive_locked(qm, job_id, frame, sha256, node_id, data, generation,
     # (frame_repl обогнал доставку — репликация мгновенна, pump раз в ~5с), но
     # файла ещё нет — тогда доставку принимаем и файл пишем (перенос из ревью
     # Task 4/2: иначе DONE-кадр без файла заклинивал бы owner_completion_check).
-    have_file = dest.exists() and dest.stat().st_size > 0
-    if existing and existing["status"] == FrameStatus.DONE.value and have_file:
-        res = {"ok": True, "duplicate": True}
-        if not job["enabled"]:
-            res["job_disabled"] = True
-        return res, None
+    if existing and existing["status"] == FrameStatus.DONE.value:
+        acknowledged = (existing["delivered"] and existing["output_file"]
+                        and Path(existing["output_file"]) == dest)
+        if frame_file_stat(dest, verify_png=not acknowledged and job["file_format"] == "PNG"):
+            result = {"ok": True, "duplicate": True}
+            if not job["enabled"]:
+                result["job_disabled"] = True
+            fields = None
+            if not acknowledged:
+                # Реплика воркера могла опередить POST. Файл уже лежит у
+                # владельца: подтверждаем его в БД, сохраняя автора и время.
+                fields = {**existing, "output_file": str(dest), "delivered": 1}
+                qm.db.update_frame(job_id, frame, output_file=str(dest), delivered=1)
+            return result, fields
 
     if hashlib.sha256(data).hexdigest() != sha256:
         return {"ok": False, "error": "Хэш полученного кадра не совпадает"}, None

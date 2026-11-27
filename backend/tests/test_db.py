@@ -79,7 +79,9 @@ def test_create_job_creates_pending_frames(db):
     frames = db.frames(job["id"])
     assert [f["frame"] for f in frames] == [1, 2, 3, 4, 5]
     assert all(f["status"] == FrameStatus.PENDING for f in frames)
-    assert db.frame_counts(job["id"]) == {"total": 5, "done": 0, "failed": 0}
+    assert db.frame_counts(job["id"]) == {
+        "total": 5, "done": 0, "failed": 0, "awaiting_delivery": 0,
+    }
 
 
 def test_list_jobs_ordering(db):

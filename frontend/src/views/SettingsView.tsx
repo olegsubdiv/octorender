@@ -3,7 +3,7 @@ import { api } from "../api";
 import { t } from "../strings";
 import Toggle from "../components/Toggle";
 import type { StoreState } from "../store";
-import type { NodeResult } from "../api";
+import type { NodeResult, RenderDevice } from "../api";
 import MachinePicker from "../components/MachinePicker";
 import { machineRows, pruneSelection } from "../machine-picker";
 import { native } from "../native";
@@ -33,6 +33,21 @@ export default function SettingsView({ state, updatesOpenRequest = 0 }: { state:
   const s = state.settings;
   const put = (partial: Record<string, unknown>) =>
     api.putSettings(partial).then(() => location.reload()).catch((e: Error) => setError(e.message));
+
+  const rawDevice = s["render_device"];
+  const renderDevice = typeof rawDevice === "string" &&
+    (["CPU", "GPU"].includes(rawDevice) || rawDevice.startsWith("GPU:")) ? rawDevice : "AUTO";
+  const [devices, setDevices] = useState<RenderDevice[] | null>(null);
+  const [deviceScanFailed, setDeviceScanFailed] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    api.getRenderDevices()
+      .then((list) => { if (mounted) setDevices(list); })
+      .catch(() => { if (mounted) setDeviceScanFailed(true); });
+    return () => { mounted = false; };
+  }, []);
+  const missingDevice = renderDevice.startsWith("GPU:") &&
+    !devices?.some((device) => device.value === renderDevice);
 
   // Список пресетов и путь просмотрщика — свободный текст, который правится
   // по многу символов за раз, а put() перезагружает страницу при успехе, так
@@ -111,6 +126,27 @@ export default function SettingsView({ state, updatesOpenRequest = 0 }: { state:
           </div>
           <input type="checkbox" checked={s["render_low_priority"] !== false}
                  onChange={(e) => put({ render_low_priority: e.target.checked })} />
+        </div>
+        <div className={row + " flex-wrap gap-x-4 gap-y-2"}>
+          <div>
+            <label htmlFor="render-device" className="text-sm">{t("renderDevice")}</label>
+            <div className="text-xs text-dim mt-0.5">{t("renderDeviceNote")}</div>
+            <div className="text-xs text-dim mt-0.5" role="status">
+              {deviceScanFailed ? t("renderDeviceScanError") :
+                devices === null ? t("renderDeviceLoading") :
+                missingDevice ? t("renderDeviceMissingNote") : null}
+            </div>
+          </div>
+          <select id="render-device" className={field + " max-w-full min-w-0"}
+                  value={renderDevice} onChange={(e) => put({ render_device: e.target.value })}>
+            <option value="AUTO">{t("renderDeviceAuto")}</option>
+            <option value="CPU">CPU</option>
+            <option value="GPU">{t("renderDeviceGpu")}</option>
+            {devices?.map((device) => (
+              <option key={device.value} value={device.value}>{device.name} ({device.backend})</option>
+            ))}
+            {missingDevice && <option value={renderDevice}>{t("renderDeviceMissing")}</option>}
+          </select>
         </div>
         <div className={row}>
           <div>

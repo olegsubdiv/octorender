@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ import httpx
 from pydantic import BaseModel
 
 from . import (applog, blend_pack, blend_probe, blender_versions, config, diag,
-               power, sysinfo, updater, release_updates)
+               power, render_device, sysinfo, updater, release_updates)
 from .applog import log
 from .db import Database
 from .models import JobStatus
@@ -657,6 +658,8 @@ def create_app(qm: QueueManager, get_blenders, rescan_blenders) -> FastAPI:
         settings = config.load_settings()
         if "farm_secret" in body and (not isinstance(body["farm_secret"], str) or len(body["farm_secret"]) > 256):
             raise HTTPException(400, "Код фермы должен быть строкой длиной до 256 символов")
+        if "render_device" in body and not render_device.valid_device(body["render_device"]):
+            raise HTTPException(400, "Недопустимое устройство рендера")
         settings.update(body)
         config.save_settings(settings)
         # подробные логи включаются на лету, без перезапуска
@@ -894,6 +897,16 @@ def create_app(qm: QueueManager, get_blenders, rescan_blenders) -> FastAPI:
     @app.post("/api/blenders/scan")
     def blenders_scan():
         return rescan_blenders()
+
+    @app.get("/api/blenders/render-devices")
+    def blender_render_devices():
+        if not get_blenders():
+            return []
+        try:
+            return render_device.detect_devices(qm.resolve_blender(None))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            log.warning("Не удалось определить устройства Cycles: %s", type(exc).__name__)
+            raise HTTPException(503, "Не удалось получить список устройств Cycles") from exc
 
     @app.get("/api/node")
     def node():
